@@ -29,6 +29,7 @@ from typing import Any
 
 from .collector import Collector
 from .config import Settings
+from . import metrics
 from .providers import VENDOR_RESET_PROVIDERS, support_of
 from .secrets import REDACTOR
 
@@ -103,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"accounts": self.collector.check()})
         elif path == "/api/meta":
             self._meta()
+        elif path == "/metrics":
+            self._metrics()
         elif path == "/favicon.ico":
             self._serve_static("favicon.svg")
         else:
@@ -179,6 +182,23 @@ class Handler(BaseHTTPRequestHandler):
             ],
             "vendor_actions_enabled": self.settings.enable_vendor_actions,
         })
+
+    def _metrics(self) -> None:
+        """Prometheus text exposition of the same snapshot /api/usage returns."""
+        try:
+            payload = self.collector.get()
+        except Exception as exc:  # noqa: BLE001 - a scrape must get text, not a traceback
+            message = REDACTOR.text(f"{type(exc).__name__}: {exc}") or "collection failed"
+            self._send(
+                503,
+                f"# quota_rings snapshot unavailable: {message}\n".encode("utf-8"),
+                metrics.CONTENT_TYPE,
+            )
+            return
+        # Scrub the rendered text as well: labels come from config and vendor
+        # payloads, and no route in this program lets a credential out.
+        body = (REDACTOR.text(metrics.render(payload)) or "").encode("utf-8")
+        self._send(200, body, metrics.CONTENT_TYPE)
 
     def _read_body(self) -> dict[str, Any]:
         try:

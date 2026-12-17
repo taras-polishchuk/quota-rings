@@ -220,6 +220,52 @@ class StaticContainmentTests(ServerTestCase):
         self.assertIn("dashboard", body)
 
 
+class MetricsEndpointTests(ServerTestCase):
+    """``/metrics`` exposes the snapshot for Prometheus without leaking anything."""
+
+    def setUp(self):
+        self.build([account("or-main")])
+
+    def test_metrics_serves_prometheus_text(self):
+        with urllib.request.urlopen(self.base + "/metrics", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/plain", response.headers.get("Content-Type", ""))
+            body = response.read().decode("utf-8")
+        self.assertIn("# TYPE quota_rings_window_used_percent gauge", body)
+        self.assertIn(
+            'quota_rings_window_used_percent{account="or-main",provider="openrouter",'
+            'window="short",label="Day",sub=""} 30',
+            body,
+        )
+        self.assertIn("# TYPE quota_rings_window_remaining_percent gauge", body)
+        self.assertIn("quota_rings_subscription_price_total", body)
+
+    def test_metrics_never_contains_the_credential(self):
+        with urllib.request.urlopen(self.base + "/metrics", timeout=5) as response:
+            body = response.read().decode("utf-8")
+        self.assertNotIn(SECRET, body)
+        self.assertNotIn("sk-or-v1-", body)
+
+    def test_metrics_reports_a_failed_account_as_not_ok(self):
+        def failing(_account):
+            raise RuntimeError("upstream refused")
+
+        self.build([account("or-main")], fetch=failing)
+        with urllib.request.urlopen(self.base + "/metrics", timeout=5) as response:
+            body = response.read().decode("utf-8")
+        self.assertIn('quota_rings_account_ok{account="or-main",provider="openrouter"} 0', body)
+        self.assertIn('quota_rings_account_stale{account="or-main",provider="openrouter"} 0', body)
+
+    def test_metrics_is_503_text_when_collection_itself_fails(self):
+        self.build([])
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(self.base + "/metrics", timeout=5)
+        self.assertEqual(ctx.exception.code, 503)
+        self.assertIn("text/plain", ctx.exception.headers.get("Content-Type", ""))
+        body = ctx.exception.read().decode("utf-8")
+        self.assertIn("unavailable", body)
+
+
 class SecretLeakTests(ServerTestCase):
     def setUp(self):
         self.build([account("or-main")])
