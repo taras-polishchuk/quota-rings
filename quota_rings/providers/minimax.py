@@ -126,5 +126,7 @@ def fetch(account: Any) -> FetchResult:
             vendor_reset=VendorReset(supported=False, documented=False),
         )
 
-    payload, _ = http_json(REMAINS_URL, headers={"Authorization": f"Bearer {token}"})
+    payload, _ = http_json(
+        REMAINS_URL, headers={"Authorization": f"Bearer {token}"}, timeout=account.timeout
+    )
     return parse_remains(payload)

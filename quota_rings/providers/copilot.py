@@ -99,5 +99,6 @@ def fetch(account: Any) -> FetchResult:
             "User-Agent": "GitHubCopilotChat/0.26.7",
             "X-Github-Api-Version": "2025-04-01",
         },
+        timeout=account.timeout,
     )
     return parse_user(payload)

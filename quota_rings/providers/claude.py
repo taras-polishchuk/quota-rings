@@ -116,6 +116,7 @@ def fetch(account: Any) -> FetchResult:
             "anthropic-beta": CLAUDE_BETA,
             "User-Agent": USER_AGENT,
         },
+        timeout=account.timeout,
     )
     result = parse_usage(payload)
     if not result.windows:

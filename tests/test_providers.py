@@ -221,5 +221,63 @@ class MistralTests(unittest.TestCase):
         self.assertTrue(any("ceilings, not consumption" in e for e in result.extras))
 
 
+class TimeoutWiringTests(unittest.TestCase):
+    """``server.timeout_seconds`` must reach every provider request.
+
+    The setting existed and was parsed, but no fetcher passed it to
+    ``http_json``, so every vendor call silently used urllib's 20s default.
+    """
+
+    def _calls(self, module, routes):
+        calls = []
+
+        def spy(url, **kwargs):
+            calls.append((url, kwargs))
+            for needle, response in routes:
+                if needle in url:
+                    return response, 200
+            raise AssertionError(f"unexpected URL in test: {url}")
+
+        original = module.http_json
+        module.http_json = spy
+        self.addCleanup(setattr, module, "http_json", original)
+        return calls
+
+    def test_every_provider_forwards_the_account_timeout(self):
+        cases = [
+            (claude, "claude", "test-token", [
+                ("/api/oauth/usage", load_fixture("claude_usage.json")),
+            ]),
+            (openrouter, "openrouter", "test-token", [
+                ("/api/v1/key", load_fixture("openrouter_key.json")),
+            ]),
+            (minimax, "minimax", "test-token", [
+                ("/v1/token_plan/remains", load_fixture("minimax_remains.json")),
+            ]),
+            (codex, "codex", "test-token", [
+                ("/codex/wham/usage", load_fixture("codex_usage.json")),
+            ]),
+            (copilot, "copilot", "test-token", [
+                ("/copilot_internal/user", load_fixture("copilot_user.json")),
+            ]),
+            (mistral, "mistral", "test-token", [
+                ("/admin/rate-limit", {"requests_per_second": 5}),
+                ("/admin/spend-limit", {}),
+            ]),
+        ]
+        for module, provider, token, routes in cases:
+            with self.subTest(provider=provider):
+                acc = account(provider, token=token)
+                acc.timeout = 3.5
+                calls = self._calls(module, routes)
+                module.fetch(acc)
+                self.assertTrue(calls, f"{provider} made no request")
+                for url, kwargs in calls:
+                    self.assertEqual(
+                        kwargs.get("timeout"), 3.5,
+                        f"{provider} request to {url} ignored the configured timeout",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
