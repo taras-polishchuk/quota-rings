@@ -123,9 +123,13 @@ class Handler(BaseHTTPRequestHandler):
     # -- handlers ----------------------------------------------------------
 
     def _serve_static(self, relative: str) -> None:
-        # Resolve inside WEB_ROOT and refuse anything that escapes it.
-        target = (WEB_ROOT / relative).resolve()
-        if not str(target).startswith(str(WEB_ROOT)) or not target.is_file():
+        # Resolve inside WEB_ROOT and refuse anything that escapes it. A string
+        # prefix test is not containment: a sibling directory whose name starts
+        # with the same characters (``web-leak`` next to ``web``) passes it, so
+        # ask the resolved path whether it really lives under the root.
+        root = WEB_ROOT.resolve()
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         self._send(200, target.read_bytes(), STATIC_TYPES.get(target.suffix, "application/octet-stream"))

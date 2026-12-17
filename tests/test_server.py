@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import socket
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
+from quota_rings import server as server_module
 from quota_rings.collector import Collector
 from quota_rings.config import Account, Settings
 from quota_rings.model import FetchResult, VendorReset, make_window
@@ -178,6 +181,43 @@ class UsageApiTests(ServerTestCase):
                                     {"confirm": "redeem-banked-reset"})
         self.assertEqual(status, 404)
         self.assertEqual(payload.get("error"), "not found")
+
+
+class StaticContainmentTests(ServerTestCase):
+    """Static serving must stay inside the web root, not merely share its prefix."""
+
+    def setUp(self):
+        self.build([account("or-main")])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        root = base / "web"
+        root.mkdir()
+        (root / "index.html").write_text("<html>dashboard</html>", encoding="utf-8")
+        sibling = base / "web-leak"
+        sibling.mkdir()
+        (sibling / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+        # A symlink that points outside the root is the other way out.
+        (root / "link.txt").symlink_to(sibling / "secret.txt")
+
+        original = server_module.WEB_ROOT
+        server_module.WEB_ROOT = root
+        self.addCleanup(lambda: setattr(server_module, "WEB_ROOT", original))
+
+    def test_a_sibling_directory_sharing_the_prefix_is_not_served(self):
+        status, body = self.raw_get("/../web-leak/secret.txt")
+        self.assertEqual(status, 404, body[:80])
+        self.assertNotIn("TOPSECRET", body)
+
+    def test_a_symlink_pointing_out_of_the_root_is_not_served(self):
+        status, body = self.raw_get("/link.txt")
+        self.assertEqual(status, 404, body[:80])
+        self.assertNotIn("TOPSECRET", body)
+
+    def test_the_control_a_file_inside_the_root_is_still_served(self):
+        status, body = self.raw_get("/index.html")
+        self.assertEqual(status, 200)
+        self.assertIn("dashboard", body)
 
 
 class SecretLeakTests(ServerTestCase):
