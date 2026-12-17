@@ -16,12 +16,32 @@ import json
 import sys
 from typing import Sequence
 
+from . import __version__
 from .collector import Collector
 from .config import ConfigError, Settings, load_config
 from .secrets import REDACTOR
 from .server import QuotaRingsServer, is_loopback
 
 DEFAULT_CONFIG = "config.toml"
+
+
+def _port(value: str) -> int:
+    """argparse type for --port: an integer inside the TCP port range."""
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"port must be an integer, got {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"port must be between 1 and 65535, got {port}")
+    return port
+
+
+def _host(value: str) -> str:
+    """argparse type for --host: a non-empty address."""
+    host = value.strip()
+    if not host:
+        raise argparse.ArgumentTypeError("host must not be empty")
+    return host
 
 
 def _load(path: str) -> Settings:
@@ -44,6 +64,16 @@ def cmd_once(args: argparse.Namespace) -> int:
     settings = _load(args.config)
     payload = _snapshot(Collector(settings))
     print(json.dumps(REDACTOR.scrub(payload), indent=2, ensure_ascii=False))
+    if getattr(args, "fail_on_error", False):
+        # For cron: the snapshot still prints (with its per-account errors),
+        # but a run that collected nothing from an account is not a success.
+        failed = [a["id"] for a in payload["accounts"] if not a["ok"]]
+        if failed:
+            print(
+                f"{len(failed)} account(s) failed: {', '.join(failed)}",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 
@@ -101,7 +131,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     settings = _load(args.config)
     if args.host:
         settings.host = args.host
-    if args.port:
+    if args.port is not None:
         settings.port = args.port
 
     if not is_loopback(settings.host) and not settings.allow_remote_bind:
@@ -131,6 +161,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="quota-rings", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
@@ -138,12 +169,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="run the dashboard")
     common(serve)
-    serve.add_argument("--host", help="override server.host")
-    serve.add_argument("--port", type=int, help="override server.port")
+    serve.add_argument("--host", type=_host, help="override server.host")
+    serve.add_argument("--port", type=_port, help="override server.port")
     serve.set_defaults(func=cmd_serve)
 
     once = sub.add_parser("once", help="collect one snapshot, print JSON, exit")
     common(once)
+    once.add_argument(
+        "--fail-on-error",
+        action="store_true",
+        help="exit 1 when any account failed to collect (for cron)",
+    )
     once.set_defaults(func=cmd_once)
 
     check = sub.add_parser("check", help="health/debug report; never prints credentials")
