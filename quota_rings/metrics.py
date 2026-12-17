@@ -101,6 +101,16 @@ def _num(value: Any) -> str:
     return f"{number:.6g}"
 
 
+def _timestamp(value: Any) -> int | None:
+    """Parse an instant to whole seconds.
+
+    ``%g`` on a fractional epoch (``1797552674.437``) becomes ``1.79755e+09``
+    and loses the second, so timestamps are rounded to an int first.
+    """
+    parsed = parse_iso(value)
+    return None if parsed is None else int(round(parsed))
+
+
 class _Samples:
     """Collects sample lines per family, then emits HELP/TYPE once each."""
 
@@ -128,7 +138,7 @@ def render(payload: dict[str, Any]) -> str:
         samples.add("quota_rings_account_ok", base, 1 if account.get("ok") else 0)
         samples.add("quota_rings_account_stale", base, 1 if account.get("stale") else 0)
 
-        last_success = parse_iso(account.get("last_success_at"))
+        last_success = _timestamp(account.get("last_success_at"))
         if last_success is not None:
             samples.add("quota_rings_account_last_success_timestamp_seconds", base, last_success)
 
@@ -140,11 +150,11 @@ def render(payload: dict[str, Any]) -> str:
             ]
             samples.add("quota_rings_window_used_percent", labels, window.get("used"))
             samples.add("quota_rings_window_remaining_percent", labels, window.get("remaining"))
-            reset_at = parse_iso(window.get("reset_at"))
+            reset_at = _timestamp(window.get("reset_at"))
             if reset_at is not None:
                 samples.add("quota_rings_window_reset_timestamp_seconds", labels, reset_at)
 
-    generated = parse_iso(payload.get("generated_at"))
+    generated = _timestamp(payload.get("generated_at"))
     if generated is not None:
         samples.add("quota_rings_generated_at_timestamp_seconds", [], generated)
     samples.add(

@@ -188,6 +188,38 @@ class LabelEscapingTests(unittest.TestCase):
     def test_escaping_a_none_value_is_empty(self):
         self.assertEqual(metrics.escape_label(None), "")
 
+    def test_fractional_timestamps_are_emitted_as_whole_seconds(self):
+        payload = {
+            "generated_at": "2026-01-01T00:00:00.437000+00:00",
+            "accounts": [
+                {
+                    "id": "a",
+                    "provider": "claude",
+                    "ok": True,
+                    "stale": False,
+                    "last_success_at": "2026-01-01T00:00:00.437000+00:00",
+                    "windows": [
+                        {
+                            "key": "short",
+                            "label": "5 hour",
+                            "used": 1.0,
+                            "remaining": 99.0,
+                            "reset_at": "2026-01-01T05:00:00.437000+00:00",
+                            "sub": None,
+                        }
+                    ],
+                }
+            ],
+            "monthly_total": 0,
+        }
+        text = metrics.render(payload)
+        self.assertNotIn("e+", text, "a timestamp must not be rendered in scientific notation")
+        self.assertIn(f"quota_rings_generated_at_timestamp_seconds {epoch('2026-01-01T00:00:00+00:00')}", text.splitlines())
+        self.assertIn(
+            f"{epoch('2026-01-01T05:00:00+00:00')}",
+            [line.rsplit(" ", 1)[1] for line in text.splitlines() if line.startswith("quota_rings_window_reset")],
+        )
+
     def test_missing_optional_fields_do_not_crash_the_scrape(self):
         text = metrics.render({})
         self.assertIn("# TYPE quota_rings_account_ok gauge", text)
