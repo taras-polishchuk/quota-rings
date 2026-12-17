@@ -226,6 +226,45 @@ class ProcessRedactorTests(unittest.TestCase):
         Collector(Settings(accounts=[acc]), fetcher_factory=lambda p: ok_result).get()
         self.assertNotIn(SECRET, REDACTOR.text(f"saw {SECRET}"))
 
+    def test_a_credential_first_seen_in_a_failure_is_still_scrubbed(self):
+        """The redactor must learn the credential *before* the request.
+
+        ``SECRET`` above is token-shaped, so the pattern list masks it even when
+        the redactor never saw it; that is why the ordering bug stayed green.
+        This credential carries no vendor prefix, so the only thing that can
+        protect it is the literal it should have been registered as.
+        """
+        opaque = "opaque-credential-for-tests-9f3a2b1c"
+        # Precondition: nothing masks a string with no vendor prefix until it is
+        # registered as an actual credential.
+        self.assertIn(opaque, REDACTOR.text(f"saw {opaque}") or "")
+
+        def echo(_account):
+            raise HttpError("HTTP 401", status=401, body=f"bad credential {opaque}")
+
+        acc = account("echo-opaque")
+        acc._token_cache = opaque
+        collector = Collector(Settings(accounts=[acc]), fetcher_factory=lambda p: echo)
+        body = json.dumps(collector.get())
+        self.assertNotIn(opaque, body)
+        self.assertIn("redacted", body)
+
+    def test_a_credential_that_never_resolves_does_not_take_the_account_down(self):
+        """A missing token stays an ordinary per-account error."""
+        from quota_rings.secrets import SecretRef
+
+        acc = Account(
+            id="unset",
+            provider="claude",
+            label="unset",
+            vendor="claude",
+            token_ref=SecretRef("env", "QUOTA_RINGS_ABSENT_TOKEN_FOR_TESTS"),
+        )
+        collector = Collector(Settings(accounts=[acc]), fetcher_factory=lambda p: ok_result)
+        payload = collector.get()["accounts"][0]
+        self.assertFalse(payload["ok"])
+        self.assertIn("QUOTA_RINGS_ABSENT_TOKEN_FOR_TESTS", payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

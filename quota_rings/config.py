@@ -12,6 +12,7 @@ are two different subscriptions.
 
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -51,6 +52,9 @@ class Account:
     secondary_token_ref: SecretRef = field(default_factory=lambda: SecretRef("empty"))
     options: dict[str, Any] = field(default_factory=dict)
     allow_vendor_reset: bool = False
+    # Copied from server.timeout_seconds at load time so every provider request
+    # honours the configured limit instead of urllib's own default.
+    timeout: float = 20.0
     _token_cache: str | None = None
     _secondary_cache: str | None = None
 
@@ -90,7 +94,54 @@ class Settings:
     config_path: str | None = None
 
 
-def _account_from_table(raw: dict[str, Any], index: int) -> Account:
+def _bool_setting(table: dict[str, Any], key: str, label: str, default: bool) -> bool:
+    """Read a TOML boolean, refusing a quoted ``"false"``.
+
+    Coercing with ``bool()`` made the string ``"false"`` true, which quietly
+    turned on the two switches that gate the vendor quota reset.
+    """
+    value = table.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{label} must be true or false without quotes, got {value!r}")
+    return value
+
+
+def _int_setting(
+    table: dict[str, Any],
+    key: str,
+    label: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    """Read an integer setting, rejecting strings, floats and booleans."""
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{label} must be an integer, got {value!r}")
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{label} must be >= {minimum}, got {value}")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{label} must be <= {maximum}, got {value}")
+    return value
+
+
+def _seconds_setting(
+    table: dict[str, Any], key: str, label: str, default: float, *, minimum: float
+) -> float:
+    """Read a positive, finite number of seconds. ``nan``/``inf`` are refused."""
+    raw = table.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ConfigError(f"{label} must be a number of seconds, got {raw!r}")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ConfigError(f"{label} must be a finite number of seconds, got {raw!r}")
+    if value < minimum:
+        raise ConfigError(f"{label} must be >= {minimum}, got {value}")
+    return value
+
+
+def _account_from_table(raw: dict[str, Any], index: int, timeout: float = 20.0) -> Account:
     provider = str(raw.get("provider", "")).strip().lower()
     if not provider:
         raise ConfigError(f"account #{index + 1}: 'provider' is required")
@@ -111,10 +162,14 @@ def _account_from_table(raw: dict[str, Any], index: int) -> Account:
 
     price = raw.get("price")
     if price is not None:
+        if isinstance(price, bool):
+            raise ConfigError(f"account {account_id!r}: price must be a number or absent")
         try:
             price = float(price)
         except (TypeError, ValueError):
             raise ConfigError(f"account {account_id!r}: price must be a number or absent") from None
+        if not math.isfinite(price):
+            raise ConfigError(f"account {account_id!r}: price must be a finite number")
         if price < 0:
             raise ConfigError(f"account {account_id!r}: price cannot be negative")
 
@@ -137,11 +192,14 @@ def _account_from_table(raw: dict[str, Any], index: int) -> Account:
         price=price,
         currency=str(raw.get("currency", "USD")).strip().upper(),
         price_period=str(raw.get("price_period", "month")).strip(),
-        enabled=bool(raw.get("enabled", True)),
+        enabled=_bool_setting(raw, "enabled", f"account {account_id!r}: enabled", True),
         token_ref=token_ref,
         secondary_token_ref=secondary_ref,
         options=dict(raw.get("options") or {}),
-        allow_vendor_reset=bool(raw.get("allow_vendor_reset", False)),
+        allow_vendor_reset=_bool_setting(
+            raw, "allow_vendor_reset", f"account {account_id!r}: allow_vendor_reset", False
+        ),
+        timeout=timeout,
     )
 
 
@@ -155,19 +213,34 @@ def load_config(path: str | os.PathLike[str]) -> Settings:
         raise ConfigError(f"{config_path} is not valid TOML: {exc}") from None
 
     server = raw.get("server") or {}
+    if not isinstance(server, dict):
+        raise ConfigError("[server] must be a table")
+
+    host = server.get("host", DEFAULT_HOST)
+    if not isinstance(host, str) or not host.strip():
+        raise ConfigError(f"server.host must be a non-empty string, got {host!r}")
+
+    ttl_seconds = _int_setting(
+        server, "ttl_seconds", "server.ttl_seconds", DEFAULT_TTL_SECONDS, minimum=5
+    )
+    timeout_seconds = _seconds_setting(
+        server, "timeout_seconds", "server.timeout_seconds", 20.0, minimum=0.1
+    )
     settings = Settings(
-        host=str(server.get("host", DEFAULT_HOST)),
-        port=int(server.get("port", DEFAULT_PORT)),
-        ttl_seconds=int(server.get("ttl_seconds", DEFAULT_TTL_SECONDS)),
-        timeout_seconds=float(server.get("timeout_seconds", 20.0)),
-        enable_vendor_actions=bool(server.get("enable_vendor_actions", False)),
-        allow_remote_bind=bool(server.get("allow_remote_bind", False)),
+        host=host.strip(),
+        port=_int_setting(
+            server, "port", "server.port", DEFAULT_PORT, minimum=1, maximum=65535
+        ),
+        ttl_seconds=ttl_seconds,
+        timeout_seconds=timeout_seconds,
+        enable_vendor_actions=_bool_setting(
+            server, "enable_vendor_actions", "server.enable_vendor_actions", False
+        ),
+        allow_remote_bind=_bool_setting(
+            server, "allow_remote_bind", "server.allow_remote_bind", False
+        ),
         config_path=str(config_path),
     )
-    if settings.ttl_seconds < 5:
-        raise ConfigError("server.ttl_seconds must be >= 5; polling vendors harder than that is not kind")
-    if not 1 <= settings.port <= 65535:
-        raise ConfigError(f"server.port {settings.port} is out of range")
 
     accounts_raw = raw.get("account") or []
     if not isinstance(accounts_raw, list):
@@ -177,7 +250,7 @@ def load_config(path: str | os.PathLike[str]) -> Settings:
     for index, entry in enumerate(accounts_raw):
         if not isinstance(entry, dict):
             raise ConfigError(f"account #{index + 1} is not a table")
-        account = _account_from_table(entry, index)
+        account = _account_from_table(entry, index, timeout=settings.timeout_seconds)
         if account.id in seen:
             raise ConfigError(f"duplicate account id {account.id!r}; ids address the UI and must be unique")
         seen.add(account.id)

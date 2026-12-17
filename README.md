@@ -127,8 +127,10 @@ python3 -m quota_rings serve --config config.toml
 |---|---|
 | `serve` | run the dashboard |
 | `once` | collect one snapshot, print JSON, exit (good for cron) |
+| `once --fail-on-error` | same, but exits 1 when any account failed to collect |
 | `check` | health/debug: which credentials resolve, from where. **Never prints a value** |
 | `check --probe` | also fetch the providers once and report per-account health |
+| `--version` | print the version and exit |
 
 ```bash
 python3 -m quota_rings check --config config.toml --probe
@@ -221,12 +223,40 @@ credit early wastes most of its value. Pass `"force": true` to override.
 | `/api/health` | GET | per-account freshness and staleness |
 | `/api/check` | GET | credential sources present/absent, never values |
 | `/api/meta` | GET | configured providers and their support tier |
+| `/metrics` | GET | Prometheus text exposition of the same snapshot |
 | `/api/accounts/<id>/vendor-reset` | POST | the only write. Requires all three gates above |
 
 The API returns percentages, reset instants and your own labels. It never
 returns a credential, a vendor's raw payload, or an account identifier, and
 every string is passed through a redactor that masks both the credentials this
 process resolved and any token-shaped text from any source.
+
+## Prometheus
+
+`/metrics` serves the snapshot in the Prometheus text format, so a scrape
+config is one line and no exporter is needed:
+
+```yaml
+scrape_configs:
+  - job_name: quota-rings
+    static_configs:
+      - targets: ['127.0.0.1:8790']
+```
+
+| Sample | Meaning |
+|---|---|
+| `quota_rings_account_ok{account,provider}` | 1 when the last fetch succeeded |
+| `quota_rings_account_stale{account,provider}` | 1 when the numbers shown are the last good reading |
+| `quota_rings_account_last_success_timestamp_seconds{account,provider}` | when that reading was taken |
+| `quota_rings_window_used_percent{account,provider,window,label,sub}` | consumed percent, 0..100 |
+| `quota_rings_window_remaining_percent{...}` | 100 minus the consumed percent |
+| `quota_rings_window_reset_timestamp_seconds{...}` | only when the provider publishes an instant |
+| `quota_rings_generated_at_timestamp_seconds` | when the snapshot was collected |
+| `quota_rings_subscription_price_total{period="month"}` | sum of configured subscription prices, no currency conversion |
+
+The samples mirror `/api/usage` exactly, including the stale flag: a failed
+account keeps its last good numbers and reports `account_ok 0` beside them.
+The response goes through the same redactor as every other route.
 
 ## Tests
 

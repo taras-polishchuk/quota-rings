@@ -67,11 +67,14 @@ class Collector:
         )
         started = self.clock()
         try:
-            fetched = self.fetcher_factory(account.provider)(account)
-            # Register the credential with the process redactor before anything
-            # derived from the response can be rendered or logged.
+            # Register the credentials with the process redactor *before* the
+            # request. A vendor error body can echo the token back, and the
+            # redactor can only mask a value it has already seen: learning after
+            # a successful fetch left the whole failure path unguarded for any
+            # credential that does not match a known vendor token shape.
             REDACTOR.learn(account.resolve_token())
             REDACTOR.learn(account.resolve_secondary_token())
+            fetched = self.fetcher_factory(account.provider)(account)
             result.windows = list(fetched.windows)
             result.extras = [REDACTOR.text(x) or "" for x in fetched.extras]
             result.plan = fetched.plan or account.plan
@@ -92,7 +95,8 @@ class Collector:
         result.ok = False
         result.error = (REDACTOR.text(message) or "unknown error")[:MAX_ERROR_CHARS]
 
-        previous = self._last_good.get(account.id)
+        with self._lock:
+            previous = self._last_good.get(account.id)
         if previous and previous.windows:
             # Keep the last good numbers visible, honestly labelled as old.
             result.windows = previous.windows

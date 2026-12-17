@@ -148,6 +148,57 @@ class ConfigTests(unittest.TestCase):
             load_config("/nonexistent/quota-rings-config.toml")
         self.assertIn("not found", str(ctx.exception))
 
+    def _load_variant(self, old: str, new: str):
+        path = write_config(MINIMAL.replace(old, new))
+        try:
+            return load_config(path)
+        finally:
+            os.unlink(path)
+
+    def test_numeric_server_settings_name_the_key_when_malformed(self):
+        cases = [
+            ('port = 8790', 'port = "abc"', "server.port"),
+            ('port = 8790', 'port = 70000', "server.port"),
+            ('port = 8790', 'port = true', "server.port"),
+            ('ttl_seconds = 60', 'ttl_seconds = "60"', "server.ttl_seconds"),
+            ('ttl_seconds = 60', 'ttl_seconds = 60\ntimeout_seconds = "fast"', "server.timeout_seconds"),
+            ('ttl_seconds = 60', 'ttl_seconds = 60\ntimeout_seconds = -5', "server.timeout_seconds"),
+            ('ttl_seconds = 60', 'ttl_seconds = 60\ntimeout_seconds = nan', "server.timeout_seconds"),
+            ('ttl_seconds = 60', 'ttl_seconds = 60\ntimeout_seconds = inf', "server.timeout_seconds"),
+        ]
+        for old, new, key in cases:
+            with self.subTest(value=new.splitlines()[-1]):
+                with self.assertRaises(ConfigError) as ctx:
+                    self._load_variant(old, new)
+                self.assertIn(key, str(ctx.exception))
+
+    def test_quoted_booleans_are_refused_not_coerced(self):
+        # bool("false") is True: a quoted value used to turn the switches ON.
+        cases = [
+            ('ttl_seconds = 60', 'ttl_seconds = 60\nenable_vendor_actions = "false"', "enable_vendor_actions"),
+            ('ttl_seconds = 60', 'ttl_seconds = 60\nallow_remote_bind = "false"', "allow_remote_bind"),
+            ('token = "env:CLAUDE_MAX_TOKEN"', 'allow_vendor_reset = "false"\ntoken = "env:CLAUDE_MAX_TOKEN"', "allow_vendor_reset"),
+            ('token = "env:CLAUDE_MAX_TOKEN"', 'enabled = "false"\ntoken = "env:CLAUDE_MAX_TOKEN"', "enabled"),
+        ]
+        for old, new, key in cases:
+            with self.subTest(key=key):
+                with self.assertRaises(ConfigError) as ctx:
+                    self._load_variant(old, new)
+                self.assertIn(key, str(ctx.exception))
+                self.assertIn("true or false", str(ctx.exception))
+
+    def test_non_finite_price_is_rejected(self):
+        for value in ("nan", "inf"):
+            with self.subTest(value=value):
+                with self.assertRaises(ConfigError) as ctx:
+                    self._load_variant("price = 100", f"price = {value}")
+                self.assertIn("finite", str(ctx.exception))
+
+    def test_timeout_seconds_reaches_every_account(self):
+        settings = self._load_variant("ttl_seconds = 60", "ttl_seconds = 60\ntimeout_seconds = 2.5")
+        self.assertEqual(settings.timeout_seconds, 2.5)
+        self.assertEqual(settings.accounts[0].timeout, 2.5)
+
 
 class ShippedTemplateTests(unittest.TestCase):
     """The template is the first thing a new user touches. It must be valid."""

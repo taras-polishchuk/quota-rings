@@ -101,10 +101,12 @@ def fetch(account: Any) -> FetchResult:
 
     result = FetchResult(vendor_reset=VendorReset(supported=False, documented=False,
                                                  note="Mistral publishes no reset action. Limits roll by calendar month."))
-    rate_payload, _ = http_json(RATE_LIMIT_URL, headers=_admin_headers(token))
+    rate_payload, _ = http_json(RATE_LIMIT_URL, headers=_admin_headers(token), timeout=account.timeout)
     result.extras.extend(parse_rate_limit(rate_payload).extras)
     try:
-        spend_payload, _ = http_json(SPEND_LIMIT_URL, headers=_admin_headers(token))
+        spend_payload, _ = http_json(
+            SPEND_LIMIT_URL, headers=_admin_headers(token), timeout=account.timeout
+        )
         result.extras.extend(parse_spend_limit(spend_payload).extras)
     except Exception as exc:  # noqa: BLE001 - optional half of an optional feature
         result.extras.append(f"Spend limit unavailable ({type(exc).__name__}).")

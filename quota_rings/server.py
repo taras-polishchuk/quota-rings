@@ -29,6 +29,7 @@ from typing import Any
 
 from .collector import Collector
 from .config import Settings
+from . import metrics
 from .providers import VENDOR_RESET_PROVIDERS, support_of
 from .secrets import REDACTOR
 
@@ -103,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"accounts": self.collector.check()})
         elif path == "/api/meta":
             self._meta()
+        elif path == "/metrics":
+            self._metrics()
         elif path == "/favicon.ico":
             self._serve_static("favicon.svg")
         else:
@@ -123,9 +126,13 @@ class Handler(BaseHTTPRequestHandler):
     # -- handlers ----------------------------------------------------------
 
     def _serve_static(self, relative: str) -> None:
-        # Resolve inside WEB_ROOT and refuse anything that escapes it.
-        target = (WEB_ROOT / relative).resolve()
-        if not str(target).startswith(str(WEB_ROOT)) or not target.is_file():
+        # Resolve inside WEB_ROOT and refuse anything that escapes it. A string
+        # prefix test is not containment: a sibling directory whose name starts
+        # with the same characters (``web-leak`` next to ``web``) passes it, so
+        # ask the resolved path whether it really lives under the root.
+        root = WEB_ROOT.resolve()
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         self._send(200, target.read_bytes(), STATIC_TYPES.get(target.suffix, "application/octet-stream"))
@@ -175,6 +182,23 @@ class Handler(BaseHTTPRequestHandler):
             ],
             "vendor_actions_enabled": self.settings.enable_vendor_actions,
         })
+
+    def _metrics(self) -> None:
+        """Prometheus text exposition of the same snapshot /api/usage returns."""
+        try:
+            payload = self.collector.get()
+        except Exception as exc:  # noqa: BLE001 - a scrape must get text, not a traceback
+            message = REDACTOR.text(f"{type(exc).__name__}: {exc}") or "collection failed"
+            self._send(
+                503,
+                f"# quota_rings snapshot unavailable: {message}\n".encode("utf-8"),
+                metrics.CONTENT_TYPE,
+            )
+            return
+        # Scrub the rendered text as well: labels come from config and vendor
+        # payloads, and no route in this program lets a credential out.
+        body = (REDACTOR.text(metrics.render(payload)) or "").encode("utf-8")
+        self._send(200, body, metrics.CONTENT_TYPE)
 
     def _read_body(self) -> dict[str, Any]:
         try:

@@ -16,7 +16,7 @@
 host = "127.0.0.1"          # loopback by default; see "Remote access" in README
 port = 8790
 ttl_seconds = 60            # dashboard refresh interval. Re-reads only.
-timeout_seconds = 20
+timeout_seconds = 20        # per-request timeout applied to every provider call
 
 # Vendor quota resets (redeeming a finite banked Codex reset) are off here.
 # Even with this true, the account must also set allow_vendor_reset = true.

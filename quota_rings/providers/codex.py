@@ -112,7 +112,7 @@ def fetch(account: Any) -> FetchResult:
     if not account.resolve_token():
         raise RuntimeError("no Codex OAuth token configured for this account")
     try:
-        payload, _ = http_json(USAGE_URL, headers=_codex_headers(account))
+        payload, _ = http_json(USAGE_URL, headers=_codex_headers(account), timeout=account.timeout)
     except HttpError as exc:
         if exc.status == 403 and "json" not in exc.args[0]:
             raise HttpError(
@@ -137,7 +137,7 @@ def redeem_banked_reset(account: Any, force: bool = False) -> dict[str, Any]:
     Called only from the explicit, confirmed POST endpoint in
     :mod:`quota_rings.server`. Never from a refresh, never from a GET.
     """
-    before_payload, _ = http_json(USAGE_URL, headers=_codex_headers(account))
+    before_payload, _ = http_json(USAGE_URL, headers=_codex_headers(account), timeout=account.timeout)
     available = banked_reset_count(before_payload)
     if available <= 0:
         return {"ok": False, "status": "no_credits_banked", "message": "No banked reset is available."}
@@ -155,8 +155,14 @@ def redeem_banked_reset(account: Any, force: bool = False) -> dict[str, Any]:
             "max_used_percent": max(used),
         }
 
-    body, status = http_json(RESET_CONSUME_URL, headers=_codex_headers(account), method="POST", payload={})
-    after_payload, _ = http_json(USAGE_URL, headers=_codex_headers(account))
+    body, status = http_json(
+        RESET_CONSUME_URL,
+        headers=_codex_headers(account),
+        method="POST",
+        payload={},
+        timeout=account.timeout,
+    )
+    after_payload, _ = http_json(USAGE_URL, headers=_codex_headers(account), timeout=account.timeout)
     return {
         "ok": True,
         "status": "redeemed",

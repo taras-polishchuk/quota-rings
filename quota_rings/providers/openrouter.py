@@ -117,7 +117,9 @@ def fetch(account: Any) -> FetchResult:
     if not inference_key:
         raise RuntimeError("no OpenRouter inference key configured for this account")
 
-    payload, _ = http_json(KEY_URL, headers={"Authorization": f"Bearer {inference_key}"})
+    payload, _ = http_json(
+        KEY_URL, headers={"Authorization": f"Bearer {inference_key}"}, timeout=account.timeout
+    )
     data = payload.get("data") or {}
     if not data:
         raise HttpError("OpenRouter /key returned no data object", status=200)
@@ -133,7 +135,11 @@ def fetch(account: Any) -> FetchResult:
     management_key = account.resolve_secondary_token()
     if management_key:
         try:
-            credits, _ = http_json(CREDITS_URL, headers={"Authorization": f"Bearer {management_key}"})
+            credits, _ = http_json(
+                CREDITS_URL,
+                headers={"Authorization": f"Bearer {management_key}"},
+                timeout=account.timeout,
+            )
             cdata = credits.get("data") or {}
             total, used = cdata.get("total_credits"), cdata.get("total_usage")
             if total is not None and used is not None:
